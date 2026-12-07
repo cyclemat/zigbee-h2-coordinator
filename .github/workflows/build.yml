@@ -2,10 +2,14 @@
 # Nur von Hand starten (Actions -> "Firmware bauen" -> Run workflow).
 # Ergebnis (Artifact "zigbee-h2"):
 #   firmware.bin              Programm allein (0x10000) – Update, Netz/Geraete/Einstellungen bleiben
+#   bootloader.bin            0x0, partitions.bin 0x8000 (fuer "nur Programm" im Web-Flasher)
+#   firmware.factory.bin      Bootloader + Partitionen + Programm ab 0x0 (ohne Treiberliste)
 #   zb_drivers.bin            Treiberliste allein (0x1F0000)
 #   zigbee-h2-full.bin        alles in einer Datei ab 0x0 (neues Modul; loescht Netz und Geraete)
 #   zb_drivers.md             Bericht zur Treiberliste
-# Mit "veroeffentlichen" zusaetzlich als GitHub-Release v<Version aus include/zb_link.h>.
+# Mit "veroeffentlichen" zusaetzlich als GitHub-Release v<Version aus include/zb_link.h>. Die Panels (Simple Open
+# Camper, open-simple-HA Display) bauen das Modul nicht selbst: ihr Bau laedt die Dateien aus diesem Release, passend
+# zur Version im Untermodul. Neue Firmware = ZB_H2_FW erhoehen, dann veroeffentlichen (gleiche Version geht nicht).
 name: Firmware bauen
 
 on:
@@ -54,8 +58,7 @@ jobs:
         run: |
           mkdir -p dist
           B=.pio/build/zigbee-h2
-          cp $B/firmware.bin dist/firmware.bin
-          cp $B/firmware.factory.bin dist/firmware.factory.bin
+          cp $B/firmware.bin $B/firmware.factory.bin $B/bootloader.bin $B/partitions.bin dist/
           ls -la dist
       - uses: actions/upload-artifact@v6
         with:
@@ -110,7 +113,6 @@ jobs:
         run: |
           cd dist
           python -m esptool --chip esp32h2 merge-bin -o zigbee-h2-full.bin 0x0 firmware.factory.bin 0x1F0000 zb_drivers.bin
-          rm firmware.factory.bin
           ls -la
       - uses: actions/upload-artifact@v6
         with:
