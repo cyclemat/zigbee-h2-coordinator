@@ -1,0 +1,126 @@
+# zigbee-h2-coordinator – Firmware und Treiberliste bauen
+# Nur von Hand starten (Actions -> "Firmware bauen" -> Run workflow).
+# Ergebnis (Artifact "zigbee-h2"):
+#   firmware.bin              Programm allein (0x10000) – Update, Netz/Geraete/Einstellungen bleiben
+#   zb_drivers.bin            Treiberliste allein (0x1F0000)
+#   zigbee-h2-full.bin        alles in einer Datei ab 0x0 (neues Modul; loescht Netz und Geraete)
+#   zb_drivers.md             Bericht zur Treiberliste
+# Mit "veroeffentlichen" zusaetzlich als GitHub-Release v<Version aus include/zb_link.h>.
+name: Firmware bauen
+
+on:
+  workflow_dispatch:
+    inputs:
+      veroeffentlichen:
+        description: 'Als GitHub-Release veroeffentlichen'
+        type: boolean
+        default: false
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  firmware:
+    name: Firmware ESP32-H2
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      # Feste Version wie lokal: 6.2.0.post1 meldet sich als Vorabversion und die pioarduino-Plattform bricht dann ab
+      - name: PlatformIO installieren
+        run: |
+          python -m venv ~/.platformio/penv
+          ~/.platformio/penv/bin/pip install "platformio==6.2.0" "pioarduino==6.2.0" esptool
+          echo "$HOME/.platformio/penv/bin" >> "$GITHUB_PATH"
+      - name: Cache (Plattform, Pakete)
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.platformio/platforms
+            ~/.platformio/packages
+            ~/.platformio/.cache
+            .pio
+          key: pio-h2-${{ hashFiles('platformio.ini') }}-${{ github.sha }}
+          restore-keys: |
+            pio-h2-${{ hashFiles('platformio.ini') }}-
+            pio-h2-
+      - name: Bauen
+        run: pio run -e zigbee-h2
+      - name: Dateien einsammeln
+        run: |
+          mkdir -p dist
+          B=.pio/build/zigbee-h2
+          cp $B/firmware.bin dist/firmware.bin
+          cp $B/firmware.factory.bin dist/firmware.factory.bin
+          ls -la dist
+      - uses: actions/upload-artifact@v6
+        with:
+          name: firmware
+          path: dist/
+          retention-days: 7
+
+  # Treiberliste aus der Geraetedatenbank von Zigbee2MQTT (zigbee-herdsman-converters, MIT,
+  # Version in tools/z2m_version.txt) – Format: include/zb_drivers.h
+  drivers:
+    name: Zigbee-Treiber
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Geraetedatenbank laden
+        run: |
+          V=$(tr -d '[:space:]' < tools/z2m_version.txt)
+          echo "zigbee-herdsman-converters $V"
+          npm install --prefix z2m --no-audit --no-fund --omit=dev "zigbee-herdsman-converters@$V"
+      - name: Treiberliste erzeugen
+        run: |
+          mkdir -p dist
+          node tools/z2m_drivers.js z2m/node_modules dist/zb_drivers.bin dist/zb_drivers.md
+          cat dist/zb_drivers.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: drivers
+          path: dist/
+          retention-days: 7
+
+  pack:
+    name: Zusammenpacken
+    needs: [firmware, drivers]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: pip install esptool
+      - uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Komplettdatei erzeugen
+        run: |
+          cd dist
+          python -m esptool --chip esp32h2 merge-bin -o zigbee-h2-full.bin 0x0 firmware.factory.bin 0x1F0000 zb_drivers.bin
+          rm firmware.factory.bin
+          ls -la
+      - uses: actions/upload-artifact@v6
+        with:
+          name: zigbee-h2
+          path: dist/
+          retention-days: 30
+      - name: Release
+        if: ${{ inputs.veroeffentlichen }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=$(sed -n 's/^#define ZB_H2_FW "\(.*\)"/\1/p' include/zb_link.h)
+          gh release create "v$V" dist/* --title "zigbee-h2-coordinator $V" --notes "Siehe / see CHANGELOG.md"

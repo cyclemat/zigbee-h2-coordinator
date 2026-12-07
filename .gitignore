@@ -1,0 +1,7 @@
+.pio/
+.vscode/
+build*.log
+flash*.log
+dist/
+z2m/
+node_modules/
