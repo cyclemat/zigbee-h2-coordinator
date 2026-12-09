@@ -3,6 +3,14 @@
 Deutsch zuerst, English below each entry. *(Beta)* = eingebaut, aber noch nicht ausreichend an echter Hardware
 getestet / built in, not yet sufficiently tested on real hardware.
 
+## 1.0.1 – 2026-12-09
+
+### Verbessert / Improved
+- Sendeleistung: `info` meldet den eingestellten Wert als `txw` (127 = Vorgabe des Stacks); `txpower` mit `v: 127`
+  stellt ohne Neustart auf die Vorgabe zurück. Die Panels zeigen damit ein Feld „Sendeleistung“. *(Beta)*
+  / TX power: `info` reports the configured value as `txw` (127 = stack default); `txpower` with `v: 127` returns to
+  the default without a restart, so the panels can offer a “TX power” setting. *(Beta)*
+
 ## 1.0.0 – 2026-12-07
 
 Erste eigene Version. Bisher lag die Firmware als `src/zb_h2/` in Simple Open Camper und open-simple-HA Display

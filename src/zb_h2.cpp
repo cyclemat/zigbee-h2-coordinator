@@ -369,8 +369,13 @@ void chan_tick() {   // alle 5 s aus loop()
   chan_req(s_ch_want, 0x0000);
 }
 
+// Vorgabe des Stacks beim ersten Aufruf merken (vorher setzt niemand die Leistung), damit "Automatisch" ohne
+// Neustart zurueckgeht
+int8_t s_txp_def = 127;
 void txp_apply() {
+  if (s_txp_def == 127) esp_zb_get_tx_power(&s_txp_def);
   if (s_txp != 127) esp_zb_set_tx_power(s_txp);
+  else if (s_txp_def != 127) esp_zb_set_tx_power(s_txp_def);
 }
 
 // ---------------------------------------------------------------- Funk-Diagnose
@@ -1433,6 +1438,7 @@ void send_info() {
   }
   j["poll"] = s_poll_s;
   j["chw"] = s_ch_want;   // gewuenschter Kanal (0 = automatisch)
+  j["txw"] = s_txp;       // gewuenschte Sendeleistung in dBm (127 = Vorgabe des Stacks)
   j["tx_fail"] = s_tx_fail;   // Zaehler seit dem Start: Senden gescheitert, Netzfehler, Geraet nicht erreichbar
   j["nwk_err"] = s_nwk_err;
   j["unav"] = s_unavail;
@@ -1681,11 +1687,12 @@ void handle(const char *line) {
         else LOGZ("Kanal ist weiter %d (gewuenscht %d) – Wechsel hat nicht geklappt", now, (int)want);
       }, (uint8_t)ch, 15000);
     }
-  } else if (!strcmp(cmd, "txpower")) {   // {"c":"txpower","v":dBm} (-24..20), ohne "v": nur anzeigen
+  } else if (!strcmp(cmd, "txpower")) {   // {"c":"txpower","v":dBm} (-24..20, 127 = Vorgabe), ohne "v": nur anzeigen
     if (!c["v"].isNull()) {
-      s_txp = (int8_t)constrain((int)(c["v"] | 10), -24, 20);
+      int v = c["v"] | 127;
+      s_txp = v == 127 ? 127 : (int8_t)constrain(v, -24, 20);
       cfg_save();
-      txp_apply();
+      if (s_ready) txp_apply();
     }
     int8_t txp = 0;
     esp_zb_get_tx_power(&txp);

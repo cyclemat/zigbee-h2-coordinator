@@ -148,7 +148,7 @@ In eigenen Skripten zuerst RTS, dann DTR auf aus setzen, dann schließen (pyseri
 | `nb` | – | Nachbartabelle und Funkwerte je Gerät → `log` |
 | `setup` | `ieee` (optional) | Binden + Melden neu einrichten, Zustand lesen |
 | `channel` | `ch` 11…26, 0 = automatisch | Kanal wechseln, Geräte ziehen mit *(Beta)* → `log` |
-| `txpower` | `v` dBm (−24…20), ohne `v` nur anzeigen | Sendeleistung → `log` |
+| `txpower` | `v` dBm (−24…20, 127 = Vorgabe des Stacks), ohne `v` nur anzeigen | Sendeleistung → `log`; gewünschter Wert steht als `txw` in `info` (ab 1.0.1) |
 | `poll` | `s` Sekunden (0 = aus, 10…3600) | Vorgabe fürs Abfragen der Messwerte → `log` |
 | `reboot` | – | Modul neu starten (Netz und Geräte bleiben) |
 | `reset_net` | – | **Netz neu bilden – alle Geräte müssen neu angelernt werden** |
