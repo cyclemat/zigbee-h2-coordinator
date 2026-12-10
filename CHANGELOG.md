@@ -3,6 +3,41 @@
 Deutsch zuerst, English below each entry. *(Beta)* = eingebaut, aber noch nicht ausreichend an echter Hardware
 getestet / built in, not yet sufficiently tested on real hardware.
 
+## 1.1.0 – 2026-12-10
+
+### Neu / New
+- Rollos (Cluster 0x0102): `state` OPEN/CLOSE/STOP, Position wird gemeldet und abgefragt. *(Beta)*
+  / Covers: `state` OPEN/CLOSE/STOP, position is reported and read. *(Beta)*
+- Thermostate (0x0201): `system_mode` und `running_state` werden gemeldet, `system_mode` lässt sich setzen; Sollwert
+  heißt je nach Treiber `occupied_heating_setpoint` oder `current_heating_setpoint`. *(Beta)*
+  / Thermostats: `system_mode` and `running_state` reported, `system_mode` settable; setpoint name follows the driver. *(Beta)*
+- Schlösser (0x0101): `lock_state` und `state` LOCK/UNLOCK, Verriegeln/Entriegeln. *(Beta)*
+  / Door locks: `lock_state` and `state` LOCK/UNLOCK, lock/unlock commands. *(Beta)*
+- Lüfter (0x0202): `fan_mode` und `fan_state` melden und setzen. *(Beta)*
+  / Fans: report and set `fan_mode` and `fan_state`. *(Beta)*
+- Aqara/Xiaomi (`lumi.*`): Herstellerdaten aus Basic 0xFF01 bzw. 0xFCC0/0x00F7 (Batterie in % und mV,
+  Gerätetemperatur, Temperatur/Feuchte/Luftdruck, Kontakt, Wasser, Ein/Aus, Leistung/Spannung/Strom/Energie),
+  Türkontakt über Ein/Aus (0 = geschlossen), Tasten-Klicks über Mehrfachzustand 0x0012 bzw. 0x8000 (`action`
+  single/double/triple/hold/release, Doppeltaster `_left`/`_right`/`_both`). Zuordnung nach
+  zigbee-herdsman-converters (MIT). *(Beta, ohne Aqara-Gerät getestet)*
+  / Aqara/Xiaomi (`lumi.*`): manufacturer data from Basic 0xFF01 or 0xFCC0/0x00F7 (battery % and mV, device
+  temperature, temperature/humidity/pressure, contact, water, on/off, power/voltage/current/energy), door contact via
+  on/off (0 = closed), button clicks via multistate 0x0012 or 0x8000 (`action` single/double/triple/hold/release,
+  double rocker `_left`/`_right`/`_both`). Mapping after zigbee-herdsman-converters (MIT). *(Beta, not tested with an
+  Aqara device)*
+- Diese Cluster werden beim Anlernen gebunden, ihre Meldungen eingerichtet und bei `refresh` abgefragt.
+  / These clusters are bound, reporting is configured and they are read on `refresh`.
+- Zwei Programmbereiche (neue `partitions_h2.csv`): Zigbee (ota_0) und Bluetooth-Funkteil von Simple Open Camper
+  (ota_1). Befehl `mode` {"m":"bt"} wechselt zum Bluetooth-Programm, `info` meldet `"bt"`. nvs, Treiberliste und Netz
+  bleiben an ihrer Stelle – Umstieg ohne Neu-Anlernen. *(Beta)*
+  / Two program slots (new `partitions_h2.csv`): Zigbee (ota_0) and the Simple Open Camper Bluetooth radio (ota_1).
+  Command `mode` {"m":"bt"} switches to the Bluetooth program, `info` reports `"bt"`. nvs, driver list and network stay
+  in place – no re-pairing needed. *(Beta)*
+
+### Verbessert / Improved
+- Jeder Cluster wird je Endpunkt nur noch einmal gebunden (vorher je gemeldetem Wert).
+  / Each cluster is bound once per endpoint (previously once per reported attribute).
+
 ## 1.0.1 – 2026-12-09
 
 ### Verbessert / Improved

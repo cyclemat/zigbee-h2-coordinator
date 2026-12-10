@@ -192,6 +192,68 @@ void occupancy_seen(Dev *d, const std::string &name, bool on) {
   }
 }
 
+bool multi_ep(const Dev *d, uint16_t cl);
+
+// Aqara/Xiaomi (lumi.*): Zustandsdaten als Liste [Kennung][ZCL-Typ][Wert] in Basic 0xFF01 bzw. 0xFCC0/0x00F7.
+// Zuordnung nach zigbee-herdsman-converters (lumi numericAttributes2Payload, MIT) – die Bedeutung von 100/101 haengt
+// vom Geraet ab, darum entscheidet der Treiber (welche Werte das Geraet laut Zigbee2MQTT hat).
+bool lumi_tlv(Dev *d, uint8_t ep, uint16_t cl, const esp_zb_zcl_attribute_t &a, JsonObject p) {
+  const uint8_t *b = (const uint8_t *)a.data.value;
+  uint8_t ty0 = (uint8_t)a.data.type;
+  if (!b || (ty0 != 0x41 && ty0 != 0x42)) return false;
+  int n = b[0], i = 1;
+  auto has = [&](const char *x) { return !d || drv_has(d->rec, x); };
+  auto put = [&](const char *base, double x, int dec) {
+    if (has(base)) p[prop_name(d, ep, cl, base)] = round_to(x, dec);
+  };
+  while (i + 2 <= n) {
+    uint8_t tag = b[i], ty = b[i + 1];
+    const uint8_t *v = b + i + 2;
+    int len;
+    switch (ty) {
+      case 0x10: case 0x18: case 0x20: case 0x28: case 0x30: len = 1; break;
+      case 0x21: case 0x29: case 0x31: case 0x19: len = 2; break;
+      case 0x22: case 0x2a: len = 3; break;
+      case 0x23: case 0x2b: case 0x39: case 0x1b: len = 4; break;
+      case 0x24: len = 5; break;
+      case 0x25: len = 6; break;
+      case 0x27: case 0x3a: len = 8; break;
+      default: return p.size() > 0;   // unbekannter Typ: Rest nicht lesbar
+    }
+    if (i + 2 + len > n + 1) break;
+    esp_zb_zcl_attribute_t t = {};
+    t.data.type = (esp_zb_zcl_attr_type_t)ty;
+    t.data.value = (void *)v;
+    double x;
+    bool num = false;
+    if (ty == 0x3a) { double f; memcpy(&f, v, 8); x = f; num = true; }
+    else if (ty == 0x24 || ty == 0x27) { uint64_t u = 0; for (int k = len - 1; k >= 0; k--) u = (u << 8) | v[k]; x = (double)u; num = true; }
+    else num = attr_num(t, x);
+    if (num) switch (tag) {
+      case 1:   // Batteriespannung in mV
+        put("voltage", x, 0);
+        put("battery", x <= 2850 ? 0 : x >= 3000 ? 100 : (x - 2850) * 100.0 / 150.0, 0);
+        break;
+      case 3: put("device_temperature", x, 0); break;
+      case 100:
+        if (ty == 0x29 && has("temperature") && d && d->rec) put("temperature", x / 100.0, 2);
+        else if (d && d->rec && drv_has(d->rec, "contact")) p[prop_name(d, ep, cl, "contact")] = x == 0;
+        else if (d && d->rec && drv_has(d->rec, "water_leak")) p[prop_name(d, ep, cl, "water_leak")] = x == 1;
+        else if (d && d->rec && drv_has(d->rec, "state")) p[prop_name(d, ep, cl, "state")] = x ? "ON" : "OFF";
+        break;
+      case 101: if (d && d->rec && drv_has(d->rec, "humidity")) put("humidity", x / 100.0, 2); break;
+      case 102: if (d && d->rec && drv_has(d->rec, "pressure")) put("pressure", x / 100.0, 1); break;
+      case 149: put("energy", x, 2); break;
+      case 150: put("voltage", x / 10.0, 1); break;
+      case 151: put("current", x / 1000.0, 3); break;
+      case 152: put("power", x, 1); break;
+      default: break;
+    }
+    i += 2 + len;
+  }
+  return true;   // auch ohne bekannte Werte: nicht roh weiterreichen (Herzschlag alle ~50 min)
+}
+
 // Standard-Cluster -> Werte; liefert false, wenn nichts bekannt war
 bool conv_attr(Dev *d, uint8_t ep, uint16_t cl, const esp_zb_zcl_attribute_t &a, JsonObject p) {
   double v;
@@ -201,10 +263,26 @@ bool conv_attr(Dev *d, uint8_t ep, uint16_t cl, const esp_zb_zcl_attribute_t &a,
     if (d && !drv_has(d->rec, base)) return;
     p[prop_name(d, ep, cl, base)] = round_to(x, dec);
   };
+  auto puts = [&](const char *base, const char *x) {   // Text (Betriebsart, Zustand)
+    if (d && !drv_has(d->rec, base)) return;
+    p[prop_name(d, ep, cl, base)] = x;
+  };
+  if ((cl == 0x0000 && at == 0xFF01) || (cl == 0xFCC0 && at == 0x00F7)) return lumi_tlv(d, ep, cl, a, p);
   if (!num) return false;
   switch (cl) {
     case 0x0006:
+      if (at == 0x8000 && d && d->rec && drv_has(d->rec, "action")) {   // alte Aqara-Taster: Anzahl Klicks
+        static const char *const C[] = {nullptr, "single", "double", "triple", "quadruple"};
+        int c = (int)v;
+        p["action"] = c >= 1 && c <= 4 ? C[c] : "many";
+        return true;
+      }
       if (at != 0x0000) return false;
+      // Aqara-Tuerkontakt (lumi.sensor_magnet*): meldet ueber Ein/Aus, 0 = geschlossen
+      if (d && d->rec && !drv_has(d->rec, "state") && drv_has(d->rec, "contact")) {
+        p[prop_name(d, ep, cl, "contact")] = v == 0;
+        return true;
+      }
       if (!d || drv_has(d->rec, "state")) p[prop_name(d, ep, cl, "state")] = v ? "ON" : "OFF";
       return true;
     case 0x0008:
@@ -256,9 +334,46 @@ bool conv_attr(Dev *d, uint8_t ep, uint16_t cl, const esp_zb_zcl_attribute_t &a,
       return true;
     case 0x0201:
       if (at == 0x0000) put("local_temperature", v / 100.0, 2);
-      else if (at == 0x0012) put("current_heating_setpoint", v / 100.0, 2);
-      else return false;
+      else if (at == 0x0012) {   // Zigbee2MQTT nennt ihn je nach Geraet so oder so – den nehmen, den der Treiber kennt
+        bool occ = d && d->rec && drv_has(d->rec, "occupied_heating_setpoint");
+        put(occ ? "occupied_heating_setpoint" : "current_heating_setpoint", v / 100.0, 2);
+      } else if (at == 0x001C) {   // Betriebsart (wie Zigbee2MQTT system_mode)
+        static const char *const M[] = {"off", "auto", nullptr, "cool", "heat", "emergency_heating", "precooling",
+                                        "fan_only", "dry", "sleep"};
+        int m = (int)v;
+        if (m < 0 || m > 9 || !M[m]) return false;
+        puts("system_mode", M[m]);
+      } else if (at == 0x0029) {   // was es gerade tut (Bit 0 heizt, Bit 1 kuehlt, Bit 2 Geblaese)
+        int b = (int)v;
+        puts("running_state", (b & 0x0001) || (b & 0x0008) ? "heat" : (b & 0x0002) || (b & 0x0010) ? "cool" : (b & 0x0004) ? "fan_only" : "idle");
+      } else return false;
       return true;
+    case 0x0101:   // Tuerschloss: 0 nicht ganz verriegelt, 1 verriegelt, 2 entriegelt
+      if (at != 0x0000) return false;
+      puts("lock_state", (int)v == 1 ? "locked" : (int)v == 2 ? "unlocked" : "not_fully_locked");
+      puts("state", (int)v == 1 ? "LOCK" : "UNLOCK");
+      return true;
+    case 0x0202: {   // Luefter: Betriebsart
+      if (at != 0x0000) return false;
+      static const char *const F[] = {"off", "low", "medium", "high", "on", "auto", "smart"};
+      int m = (int)v;
+      if (m < 0 || m > 6) return false;
+      puts("fan_mode", F[m]);
+      puts("fan_state", m == 0 ? "OFF" : "ON");
+      return true;
+    }
+    case 0x0012: {   // Mehrfachzustand: Aqara-Taster/Wuerfel melden Klicks hier (wie Zigbee2MQTT lumi_action_multistate)
+      if (at != 0x0055) return false;
+      if (d && d->rec && !drv_has(d->rec, "action")) return false;
+      int c = (int)v;
+      const char *act = c == 0 ? "hold" : c == 1 ? "single" : c == 2 ? "double" : c == 3 ? "triple" : c == 16 ? "hold"
+                      : c == 17 ? "release" : c == 18 ? "shake" : c == 255 ? "release" : nullptr;
+      if (!act) return false;
+      std::string val = act;   // Doppeltaster (WXKG02LM u. ae.): Endpunkt 1 links, 2 rechts, 3 beide
+      if (multi_ep(d, cl) && ep >= 1 && ep <= 3) val += ep == 1 ? "_left" : ep == 2 ? "_right" : "_both";
+      p["action"] = val;
+      return true;
+    }
     case 0x000C:
       if (at != 0x0055) return false;
       put("present_value", v, 2);
@@ -451,6 +566,36 @@ void write_attr(const Dev *d, uint8_t ep, uint16_t cl, uint16_t at, uint8_t type
   esp_zb_zcl_write_attr_cmd_req(&w);
 }
 
+bool has_cluster(const Dev *d, uint16_t cl) {
+  for (auto &e : d->eps)
+    if (std::find(e.in.begin(), e.in.end(), cl) != e.in.end()) return true;
+  return false;
+}
+// beliebiger ZCL-Befehl an den Server-Cluster eines Geraets (Rollo, Schloss)
+void raw_cmd(const Dev *d, uint8_t ep, uint16_t cl, uint8_t id, const uint8_t *pl, size_t n) {
+  static uint8_t buf[16];
+  n = std::min(n, sizeof(buf));
+  if (n) memcpy(buf, pl, n);
+  esp_zb_zcl_custom_cluster_cmd_t x = {};
+  x.zcl_basic_cmd.dst_addr_u.addr_short = d->nwk;
+  x.zcl_basic_cmd.dst_endpoint = ep;
+  x.zcl_basic_cmd.src_endpoint = COORD_EP;
+  x.address_mode = ESP_ZB_APS_ADDR_MODE_16_ENDP_PRESENT;
+  x.profile_id = ESP_ZB_AF_HA_PROFILE_ID;
+  x.cluster_id = cl;
+  x.direction = ESP_ZB_ZCL_CMD_DIRECTION_TO_SRV;
+  x.custom_cmd_id = id;
+  x.data.type = ESP_ZB_ZCL_ATTR_TYPE_SET;   // Rohdaten unveraendert senden
+  x.data.size = n;
+  x.data.value = n ? buf : nullptr;
+  esp_zb_zcl_custom_cluster_cmd_req(&x);
+}
+int index_of(const char *const *list, int n, const std::string &v) {
+  for (int i = 0; i < n; i++)
+    if (list[i] && !strcasecmp(list[i], v.c_str())) return i;
+  return -1;
+}
+
 // ein Wert setzen; leerer Fehlertext = erledigt
 std::string set_one(Dev *d, const std::string &prop, JsonVariantConst val) {
   std::string err;
@@ -466,6 +611,38 @@ std::string set_one(Dev *d, const std::string &prop, JsonVariantConst val) {
   if (base == "occupancy_timeout") {
     d->occ_timeout = (uint16_t)constrain((int)(val | 0), 0, 3600);
     save_devs();
+    return "";
+  }
+  // Rollo (Cluster 0x0102) und Schloss (0x0101) ueber "state" wie bei Zigbee2MQTT: OPEN/CLOSE/STOP bzw. LOCK/UNLOCK
+  if (base == "state" && val.is<const char *>()) {
+    std::string s = val.as<const char *>();
+    for (auto &c : s) c = toupper((unsigned char)c);
+    if ((s == "OPEN" || s == "CLOSE" || s == "STOP") && has_cluster(d, 0x0102)) {
+      raw_cmd(d, ep_for(d, 0x0102, prop), 0x0102, s == "OPEN" ? 0x00 : s == "CLOSE" ? 0x01 : 0x02, nullptr, 0);
+      return "";
+    }
+    if ((s == "LOCK" || s == "UNLOCK") && has_cluster(d, 0x0101)) {
+      static const uint8_t pin0[] = {0x00};   // ohne PIN-Code (Octet-String der Laenge 0)
+      raw_cmd(d, ep_for(d, 0x0101, prop), 0x0101, s == "LOCK" ? 0x00 : 0x01, pin0, 1);
+      return "";
+    }
+  }
+  if (base == "system_mode" && has_cluster(d, 0x0201)) {
+    static const char *const M[] = {"off", "auto", nullptr, "cool", "heat", "emergency_heating", "precooling",
+                                    "fan_only", "dry", "sleep"};
+    int m = index_of(M, 10, val | "");
+    if (m < 0) return "unbekannte Betriebsart";
+    uint8_t b = (uint8_t)m;
+    write_attr(d, ep_for(d, 0x0201, prop), 0x0201, 0x001C, 0x30, &b, 1);
+    return "";
+  }
+  if ((base == "fan_mode" || base == "fan_state") && has_cluster(d, 0x0202)) {
+    static const char *const F[] = {"off", "low", "medium", "high", "on", "auto", "smart"};
+    std::string v = val.is<const char *>() ? val.as<const char *>() : (val.as<bool>() ? "ON" : "OFF");
+    int m = base == "fan_state" ? (!strcasecmp(v.c_str(), "OFF") ? 0 : 4) : index_of(F, 7, v);
+    if (m < 0) return "unbekannte Luefterstufe";
+    uint8_t b = (uint8_t)m;
+    write_attr(d, ep_for(d, 0x0202, prop), 0x0202, 0x0000, 0x30, &b, 1);
     return "";
   }
   if (base == "state") {

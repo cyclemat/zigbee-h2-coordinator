@@ -28,10 +28,14 @@
 //   diag     {"on"}                       jede eingehende Zigbee-Nachricht als {"t":"log"} melden
 //   time     {"utc","tz"}                 Uhrzeit (fuer den Tuya-Zeitabgleich)
 //   drv_lookup {"mf","model"}             Treiberliste durchsuchen (Test ohne Geraet) -> {"t":"drv"}
+//   mode     {"m":"bt"}                   zum Bluetooth-Programm im selben Modul wechseln (Modul startet neu,
+//                                         danach HCI H4 mit 460800 Baud) -> {"t":"mode"}; geht nur, wenn "info"
+//                                         "bt":true meldet. Zurueck: HCI-Herstellerbefehl 0xFFF0 mit "SOCZ"
+//                                         (H4: 01 F0 FF 04 53 4F 43 5A), siehe h2-bt/src/main.c
 //
 // Modul -> Panel   {"t":"<art>", ...}
 //   hello    {"fw","ieee"}                nach dem Start
-//   info     {"fw","ready","pan","ch","ieee","open","devs","heap…","drv":{ok,defs,src,size}}
+//   info     {"fw","ready","pan","ch","ieee","open","devs","heap…","drv":{ok,defs,src,size},"bt"}
 //   joined   {"ieee","nwk"}               neues/zurueckgekehrtes Geraet (Abfrage der Endpunkte laeuft)
 //   dev      {"ieee","nwk","name","mf","model","eps":[{"ep","prof","dev","in":[…],"out":[…]}],"done"}
 //   left     {"ieee"}
@@ -47,7 +51,7 @@
 
 // Eigene Versionsnummer der H2-Firmware (Repo zigbee-h2-coordinator), gleich fuer alle Panels.
 // Das Modul meldet sie in "hello" und "info" als "fw".
-#define ZB_H2_FW "1.0.1"
+#define ZB_H2_FW "1.1.0"
 
 #define ZB_LINK_BAUD 115200
 #define ZB_LINK_MAX_LINE 4096   // laengste Zeile (Treiber eines Geraets mit vielen Werten)

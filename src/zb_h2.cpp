@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 
+#include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_rom_crc.h"
 #include "esp_zigbee_core.h"
@@ -83,6 +84,24 @@ struct Dev {
 
 // ---------------------------------------------------------------- Treiberliste (Bereich "zbdrv", zb_drivers.h)
 const uint8_t *s_drv = nullptr;   // in den Speicher eingeblendet
+// Bluetooth-Programm im zweiten Programmbereich (ota_1, Projekt h2-bt) – Komplett-Datei "H2-Funkmodul" enthaelt beide.
+// nullptr = keins da (alte Speicheraufteilung oder Bereich leer)
+const esp_partition_t *bt_app() {
+  static int8_t known = -1;
+  static const esp_partition_t *p = nullptr;
+  if (known < 0) {
+    known = 0;
+    const esp_partition_t *q =
+        esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, nullptr);
+    esp_app_desc_t d;
+    if (q && esp_ota_get_partition_description(q, &d) == ESP_OK && !strcmp(d.project_name, "soc-h2-bt")) {
+      p = q;
+      known = 1;
+    }
+  }
+  return p;
+}
+
 ZbdHeader s_drvh = {};
 bool s_drv_ok = false;
 const char *s_drv_err = "noch nicht geprueft";
@@ -791,6 +810,13 @@ void bind_and_report(const Dev &d) {
       {0x0402, 0x0000, 0x29, 10, 600, 10},     // Temperatur 0,01 °C
       {0x0405, 0x0000, 0x21, 10, 600, 50},     // Feuchte 0,01 %
       {0x0001, 0x0021, 0x20, 3600, 21600, 2},  // Batterie 0,5 %
+      {0x0102, 0x0008, 0x20, 1, 600, 1},       // Rollo: Position %
+      {0x0201, 0x0000, 0x29, 10, 600, 10},     // Thermostat: Ist-Temperatur 0,01 °C
+      {0x0201, 0x0012, 0x29, 1, 600, 10},      // Thermostat: Sollwert
+      {0x0201, 0x001C, 0x30, 1, 600, 0},       // Thermostat: Betriebsart
+      {0x0201, 0x0029, 0x19, 1, 600, 0},       // Thermostat: heizt/kuehlt gerade
+      {0x0101, 0x0000, 0x30, 0, 600, 0},       // Schloss: verriegelt/entriegelt
+      {0x0202, 0x0000, 0x30, 1, 600, 0},       // Luefter: Stufe
   };
   std::array<uint8_t, 8> ie;
   memcpy(ie.data(), d.ieee, 8);
@@ -801,26 +827,32 @@ void bind_and_report(const Dev &d) {
       uint8_t ep = e.ep;
       step_add([=] { do_bind(ie.data(), nwk, ep, cl); });
     }
-  for (auto &e : d.eps)
+  for (auto &e : d.eps) {
+    uint16_t bound = 0;
     for (auto &r : REPS) {
       if (std::find(e.in.begin(), e.in.end(), r.cl) == e.in.end()) continue;
       uint8_t ep = e.ep;
       const Rep *rp = &r;
-      step_add([=] { do_bind(ie.data(), nwk, ep, rp->cl); });
+      if (bound != r.cl) step_add([=] { do_bind(ie.data(), nwk, ep, rp->cl); });   // je Cluster einmal binden
+      bound = r.cl;
       step_add([=] { do_report(nwk, ep, *rp); });
     }
+  }
 }
 
-// Schaltzustand, Helligkeit und Farbe abfragen (nach dem Anlernen und auf Befehl "refresh" – Meldungen kommen sonst
+// Schaltzustand, Helligkeit, Farbe, Rollo-Position, Thermostat, Schloss und Luefter abfragen (nach dem Anlernen und auf Befehl "refresh" – Meldungen kommen sonst
 // erst bei der naechsten Aenderung bzw. nach bis zu 10 min)
 void read_states(const Dev &d) {
   static uint16_t A_ONOFF[] = {0x0000}, A_LEVEL[] = {0x0000}, A_COLOR[] = {0x0007, 0x0000, 0x0001, 0x0008};
+  static uint16_t A_COVER[] = {0x0008}, A_THERM[] = {0x0000, 0x0012, 0x001C, 0x0029}, A_LOCK[] = {0x0000},
+                  A_FAN[] = {0x0000};
   struct Q {
     uint16_t cl;
     uint16_t *at;
     uint8_t n;
   };
-  static const Q QS[] = {{0x0006, A_ONOFF, 1}, {0x0008, A_LEVEL, 1}, {0x0300, A_COLOR, 4}};
+  static const Q QS[] = {{0x0006, A_ONOFF, 1}, {0x0008, A_LEVEL, 1}, {0x0300, A_COLOR, 4}, {0x0102, A_COVER, 1},
+                         {0x0201, A_THERM, 4},  {0x0101, A_LOCK, 1},  {0x0202, A_FAN, 1}};
   uint16_t nwk = d.nwk;
   for (auto &e : d.eps)
     for (auto &q : QS) {
@@ -1151,6 +1183,9 @@ void on_announce(uint16_t nwk, const uint8_t *ieee) {
 
 // Jede eingehende ZCL-Nachricht, bevor der Stack sie verarbeitet. Fuer die Fehlersuche ("diag") und als zweiter Weg
 // fuer Tastendruecke (Ein/Aus, Helligkeit, Farbe, Szenen), falls der Stack sie nicht als privilegierten Befehl liefert.
+// Meldungen, die raw_cb selbst zerlegt (Aqara/Xiaomi, siehe dort)
+bool lumi_raw(uint16_t cl, uint16_t at) { return cl == 0xFCC0 || cl == 0x0012 || (cl == 0x0000 && at == 0xFF01); }
+
 bool raw_cb(uint8_t bufid) {
   zb_zcl_parsed_hdr_t *h = ZB_BUF_GET_PARAM(bufid, zb_zcl_parsed_hdr_t);
   if (!h) return false;
@@ -1169,6 +1204,37 @@ bool raw_cb(uint8_t bufid) {
          direct ? nb.lqi : -1, direct ? nb.rssi : 0, n, hex);
   }
   uint16_t cl = h->cluster_id;
+  // Aqara/Xiaomi: Meldungen auf Clustern, die der Koordinator-Endpunkt nicht kennt (0xFCC0, Mehrfachzustand 0x0012)
+  // bzw. der Herzschlag Basic 0xFF01 kommen beim Stack nicht sicher an -> hier selbst zerlegen. Der Stack-Weg
+  // (ESP_ZB_CORE_REPORT_ATTR_CB_ID) ueberspringt dieselben Meldungen (lumi_raw), damit nichts doppelt kommt.
+  if (h->is_common_command && h->cmd_id == 0x0A && (cl == 0xFCC0 || cl == 0x0012 || cl == 0x0000) &&
+      !cmd_repeat(src, h->seq_number, sep, cl, 0xFF)) {
+    for (int i = 0; i + 3 <= n;) {
+      uint16_t at = pl[i] | (pl[i + 1] << 8);
+      uint8_t ty = pl[i + 2];
+      const uint8_t *v = pl + i + 3;
+      int len;
+      switch (ty) {
+        case 0x10: case 0x18: case 0x20: case 0x28: case 0x30: case 0x08: len = 1; break;
+        case 0x09: case 0x19: case 0x21: case 0x29: case 0x31: len = 2; break;
+        case 0x22: case 0x2a: len = 3; break;
+        case 0x0b: case 0x1b: case 0x23: case 0x2b: case 0x39: len = 4; break;
+        case 0x25: len = 6; break;
+        case 0x41: case 0x42: len = i + 3 < n ? 1 + v[0] : 0; break;
+        default: len = 0;
+      }
+      if (!len || i + 3 + len > n) break;
+      if (lumi_raw(cl, at)) {
+        esp_zb_zcl_attribute_t a = {};
+        a.id = at;
+        a.data.type = (esp_zb_zcl_attr_type_t)ty;
+        a.data.size = (uint16_t)len;
+        a.data.value = (void *)v;
+        send_attr(src, sep, cl, a);
+      }
+      i += 3 + len;
+    }
+  }
   if (!h->is_common_command && (cl == 0x0006 || cl == 0x0008 || cl == 0x0300 || cl == 0x0005) &&
       !cmd_repeat(src, h->seq_number, sep, cl, h->cmd_id)) {
     Dev *d = find_nwk(src);
@@ -1186,6 +1252,7 @@ esp_err_t action_cb(esp_zb_core_action_callback_id_t id, const void *msg) {
   switch (id) {
     case ESP_ZB_CORE_REPORT_ATTR_CB_ID: {
       auto *m = (const esp_zb_zcl_report_attr_message_t *)msg;
+      if (lumi_raw(m->cluster, m->attribute.id)) break;   // schon in raw_cb ausgewertet
       send_attr(m->src_address.u.short_addr, m->src_endpoint, m->cluster, m->attribute);
       break;
     }
@@ -1445,6 +1512,7 @@ void send_info() {
   j["wd"] = s_wd_n;   // Taub-Waechter: Neustarts in Folge ohne Erfolg
   int best = best_rssi();
   if (best != 127) j["rssi"] = best;   // staerkstes Netzgeraet der letzten 10 min (dBm)
+  j["bt"] = bt_app() != nullptr;   // Bluetooth-Programm im Modul (umschaltbar mit {"c":"mode","m":"bt"})
   j["up"] = millis() / 1000;
   j["heap"] = ESP.getFreeHeap();         // freier RAM (Byte)
   j["heap_min"] = ESP.getMinFreeHeap();  // Tiefstwert seit dem Start
@@ -1713,6 +1781,28 @@ void handle(const char *line) {
     delay(200);
     ESP.restart();
     return;
+  } else if (!strcmp(cmd, "mode")) {   // {"c":"mode","m":"bt"}: zum Bluetooth-Programm im selben Modul wechseln
+    const char *m = c["m"] | "";
+    const esp_partition_t *bt = bt_app();
+    if (strcmp(m, "bt")) {
+      send_msg("err", "unbekannte Betriebsart \"%s\"", m);
+    } else if (!bt) {
+      send_msg("err", "kein Bluetooth-Programm im Modul – Komplett-Datei aufspielen");
+    } else {
+      LOGZ("Wechsel zum Bluetooth-Programm");
+      std::vector<String> lines = devs_lines();
+      esp_zb_lock_release();
+      if (s_save_due) store_devs(lines);
+      JsonDocument r;
+      r["t"] = "mode";
+      r["m"] = "bt";
+      send(r);
+      Link.flush();
+      delay(200);
+      if (esp_ota_set_boot_partition(bt) == ESP_OK) esp_restart();
+      send_msg("err", "Wechsel zum Bluetooth-Programm fehlgeschlagen");
+      return;
+    }
   } else if (!strcmp(cmd, "reset_net")) {
     LOGZ("Zigbee-Netz wird zurueckgesetzt – alle Geraete muessen neu angelernt werden");
     s_devs.clear();

@@ -85,6 +85,7 @@ die Komplettdatei `zigbee-h2-full.bin`.
 | `firmware.bin` | `0x10000` | Update – Netz, Geräte und Einstellungen bleiben |
 | `zb_drivers.bin` | `0x1F0000` | neue Treiberliste – Netz und Geräte bleiben |
 | `zigbee-h2-full.bin` | `0x0` | neues Modul – **löscht Netz und Geräte** |
+| `h2-partitionen.bin` + `firmware-h2bt.bin` | `0x8000` / `0x130000` | Bluetooth-Programm dazu (Simple Open Camper, siehe unten) |
 
 ```
 esptool --chip esp32h2 --port COMx --baud 921600 write-flash 0x10000 firmware.bin
@@ -94,8 +95,17 @@ esptool --chip esp32h2 --port COMx --baud 921600 write-flash 0x0 zigbee-h2-full.
 
 Die Panels bringen das Update der H2-Firmware auch selbst mit (über ihre Weboberfläche / ihren Flasher).
 
-Aufteilung (`partitions_h2.csv`): nvs `0x9000`, otadata `0xE000`, factory `0x10000` (1,875 MB),
-zbdrv `0x1F0000` (1,94 MB), zb_storage `0x3E0000`, zb_fct `0x3E4000`, coredump `0x3F0000`.
+Aufteilung (`partitions_h2.csv`, seit 1.1.0): nvs `0x9000`, otadata `0xE000`, zigbee (ota_0) `0x10000` (1,125 MB),
+bt (ota_1) `0x130000` (768 KB), zbdrv `0x1F0000` (1,94 MB), zb_storage `0x3E0000`, zb_fct `0x3E4000`, coredump
+`0x3F0000`. Bis 1.0.x lag an `0x10000` ein einziger Programmbereich (factory, 1,875 MB); nvs, zbdrv und die Netzdaten
+liegen unverändert – der Umstieg mit neuer Partitionstabelle behält Netz und Geräte.
+
+**Zigbee + Bluetooth in einer Datei (Simple Open Camper):** Im zweiten Programmbereich liegt der Bluetooth-Funkteil aus
+dem Simple-Open-Camper-Projekt `h2-bt/` (reiner BLE-Controller, HCI über dieselbe Leitung mit 460800 Baud). Das Panel
+schaltet um: `{"c":"mode","m":"bt"}` startet das Bluetooth-Programm, der HCI-Herstellerbefehl `0xFFF0` mit „SOCZ“
+startet wieder die Zigbee-Firmware. Meldet sich das Bluetooth-Programm nach dem Umschalten nicht beim Panel, holt der
+Bootloader beim nächsten Neustart die Zigbee-Firmware zurück. Die Komplettdatei dieses Repos enthält nur Zigbee
+(`"info"` meldet dann `"bt":false`).
 
 **USB mitlesen:** Die USB-Konsole des H2 setzt das Modul zurück, wenn DTR/RTS beim Schließen des Ports wechseln.
 In eigenen Skripten zuerst RTS, dann DTR auf aus setzen, dann schließen (pyserial: `s.rts=False; s.dtr=False; s.close()`).
@@ -270,6 +280,11 @@ pio run -t upload       # upload via the module's USB-C port
 | `firmware.bin` | `0x10000` | update – network, devices and settings are kept |
 | `zb_drivers.bin` | `0x1F0000` | new driver list |
 | `zigbee-h2-full.bin` | `0x0` | new module – **erases network and devices** |
+
+Since 1.1.0 the flash has two program slots: zigbee (ota_0, `0x10000`) and bt (ota_1, `0x130000`) for the Bluetooth
+radio of Simple Open Camper (project `h2-bt/`, BLE controller, HCI over the same line at 460800 baud). The panel switches
+with `{"c":"mode","m":"bt"}` and back with the HCI vendor command `0xFFF0` + "SOCZ". nvs, zbdrv and the network data stay
+where they were – updating with the new partition table keeps network and devices.
 
 The driver list is built by the GitHub workflow (manual start only) or by hand with
 `node tools/z2m_drivers.js <node_modules> zb_drivers.bin`. When reading the USB console from your own scripts, set RTS
