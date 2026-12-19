@@ -51,7 +51,7 @@
 
 // Eigene Versionsnummer der H2-Firmware (Repo zigbee-h2-coordinator), gleich fuer alle Panels.
 // Das Modul meldet sie in "hello" und "info" als "fw".
-#define ZB_H2_FW "1.1.0"
+#define ZB_H2_FW "1.1.1"
 
 #define ZB_LINK_BAUD 115200
 #define ZB_LINK_MAX_LINE 4096   // laengste Zeile (Treiber eines Geraets mit vielen Werten)

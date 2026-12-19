@@ -3,6 +3,21 @@
 Deutsch zuerst, English below each entry. *(Beta)* = eingebaut, aber noch nicht ausreichend an echter Hardware
 getestet / built in, not yet sufficiently tested on real hardware.
 
+## 1.1.1 – 2026-12-19
+
+### Neu / New
+- Firmware-Update über die Leitung zum Panel (RX/TX, ohne Reset-Pin): Das Modul nimmt vom Panel neue Firmware für
+  beide Programme (Zigbee und Bluetooth) entgegen – `fwupd`-Protokoll auf der JSON-Leitung, genau N Rohbytes mit
+  MD5-Prüfung in die freie OTA-Partition, Rückfall auf das laufende Programm bei Fehler. Der Bluetooth-Bereich (ota_1)
+  wird aus dem laufenden Zigbee-Programm geschrieben; für das Zigbee-Programm selbst startet das Modul ins
+  Bluetooth-Programm und empfängt von dort. Das Modul meldet zusätzlich die Version des Bluetooth-Programms (`btver`)
+  in `info`. *(Beta)*
+  / Firmware update over the link to the panel (RX/TX, no reset pin): the module accepts new firmware for both
+  programs (Zigbee and Bluetooth) from the panel – `fwupd` protocol on the JSON link, exactly N raw bytes with MD5
+  check into the free OTA partition, falls back to the running program on error. The Bluetooth area (ota_1) is written
+  from the running Zigbee program; for the Zigbee program itself the module boots into the Bluetooth program and
+  receives from there. The module also reports the Bluetooth program version (`btver`) in `info`. *(Beta)*
+
 ## 1.1.0 – 2026-12-10
 
 ### Neu / New

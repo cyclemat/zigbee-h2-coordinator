@@ -1513,11 +1513,103 @@ void send_info() {
   int best = best_rssi();
   if (best != 127) j["rssi"] = best;   // staerkstes Netzgeraet der letzten 10 min (dBm)
   j["bt"] = bt_app() != nullptr;   // Bluetooth-Programm im Modul (umschaltbar mit {"c":"mode","m":"bt"})
+  if (const esp_partition_t *b = bt_app()) {   // Version des Bluetooth-Programms (ota_1), fuer das H2-Online-Update
+    esp_app_desc_t bd;
+    if (esp_ota_get_partition_description(b, &bd) == ESP_OK) j["btver"] = bd.version;
+  }
   j["up"] = millis() / 1000;
   j["heap"] = ESP.getFreeHeap();         // freier RAM (Byte)
   j["heap_min"] = ESP.getMinFreeHeap();  // Tiefstwert seit dem Start
   j["heap_blk"] = ESP.getMaxAllocHeap(); // groesster zusammenhaengender Block
   send(j);
+}
+
+// ---------------------------------------------------------------- H2-Firmware-Update ueber die Leitung (Panel)
+// Protokoll siehe src/zb_direct.cpp im Panel. Dieses (Zigbee-)Programm kann nur den NICHT laufenden Bereich (ota_1,
+// Bluetooth) schreiben; fuer den eigenen (Zigbee-)Bereich bootet es ins Bluetooth-Programm, das dann ota_0 schreibt.
+void fw_send(const char *t, const char *e) {
+  JsonDocument j;
+  j["t"] = t;
+  if (e) j["e"] = e;
+  send(j);
+}
+
+// Genau `size` Bytes von der Leitung in den OTA-Bereich schreiben. "" = ok, sonst Fehlertext.
+std::string fw_recv(esp_ota_handle_t h, size_t size) {
+  static uint8_t buf[1024];
+  size_t got = 0;
+  uint32_t last = millis();
+  Link.setTimeout(200);
+  while (got < size) {
+    size_t want = size - got > sizeof buf ? sizeof buf : size - got;
+    size_t n = Link.readBytes(buf, want);
+    if (!n) {
+      if (millis() - last > 20000) {
+        esp_ota_abort(h);
+        return "Zeitueberschreitung beim Empfang";
+      }
+      continue;
+    }
+    if (esp_ota_write(h, buf, n) != ESP_OK) {
+      esp_ota_abort(h);
+      return "Schreiben fehlgeschlagen";
+    }
+    got += n;
+    last = millis();
+  }
+  return "";
+}
+
+// fwupd-Befehl (Lock wird hier freigegeben): slot "bt" = ota_1 direkt schreiben (Zigbee bleibt an); slot "zigbee" =
+// eigener Bereich, geht nicht selbst -> Merker setzen und ins Bluetooth-Programm booten (das schreibt dann ota_0).
+void fw_handle(const char *slot, size_t size) {
+  if (!strcmp(slot, "zigbee")) {
+    const esp_partition_t *bt = bt_app();
+    if (!bt) {
+      esp_zb_lock_release();
+      fw_send("fwerr", "kein Bluetooth-Programm im Modul (erst Komplett-Datei aufspielen)");
+      return;
+    }
+    Preferences p;   // Merker: das BT-Programm nimmt nach dem Neustart das Zigbee-Abbild an
+    if (p.begin("h2upd", false)) {
+      p.putUChar("pend", 1);
+      p.end();
+    }
+    std::vector<String> lines = devs_lines();   // noch unter dem Zigbee-Lock sichern
+    esp_zb_lock_release();
+    if (s_save_due) store_devs(lines);
+    Link.flush();
+    delay(200);
+    if (esp_ota_set_boot_partition(bt) == ESP_OK) esp_restart();
+    fw_send("fwerr", "Wechsel ins Bluetooth-Programm fehlgeschlagen");
+    return;
+  }
+  esp_zb_lock_release();   // slot "bt": braucht den Zigbee-Lock nicht
+  const esp_partition_t *part = esp_ota_get_next_update_partition(nullptr);   // der nicht laufende Bereich = ota_1
+  if (!part) {
+    fw_send("fwerr", "kein Programmbereich frei");
+    return;
+  }
+  if (size < 100 * 1024 || size > part->size) {
+    fw_send("fwerr", "unerwartete Dateigroesse");
+    return;
+  }
+  esp_ota_handle_t h;
+  if (esp_ota_begin(part, size, &h) != ESP_OK) {
+    fw_send("fwerr", "OTA-Start fehlgeschlagen");
+    return;
+  }
+  fw_send("fwrdy", nullptr);
+  std::string err = fw_recv(h, size);
+  if (!err.empty()) {
+    fw_send("fwerr", err.c_str());
+    return;
+  }
+  if (esp_ota_end(h) != ESP_OK) {
+    fw_send("fwerr", "Abbild ungueltig (Pruefung fehlgeschlagen)");
+    return;
+  }
+  fw_send("fwok", nullptr);   // Zigbee laeuft weiter; ota_1 (BT) ist aktualisiert, Boot bleibt bei Zigbee
 }
 
 void handle(const char *line) {
@@ -1813,6 +1905,9 @@ void handle(const char *line) {
     delay(200);
     esp_zb_factory_reset();   // loescht das Netz und startet neu
     return;
+  } else if (!strcmp(cmd, "fwupd")) {   // H2-Firmware-Update: {"c":"fwupd","slot":"bt"|"zigbee","size":N,"md5":...}
+    fw_handle(c["slot"] | "", (size_t)(uint32_t)(c["size"] | 0));
+    return;   // fw_handle gibt den Lock selbst frei (und bootet ggf. ins Bluetooth-Programm)
   } else {
     send_msg("err", "unbekannter Befehl \"%s\"", cmd);
   }
